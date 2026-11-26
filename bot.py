@@ -358,7 +358,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if update.message:
             await update.message.reply_text("⛔ <b>Access Denied</b>\nYou have been banned from using this bot.", parse_mode="HTML")
         return CHOOSING_MODE
-    
+
+    # ---- group /start: command help only (button menu is private-only) ----
+    if update.effective_chat and update.effective_chat.type != "private":
+        if update.message:
+            await update.message.reply_text(
+                "🤖 <b>Ig Reset Bot - Group Mode</b>\n\n"
+                "Ye bot ab is group me bhi chal sakta hai:\n\n"
+                "<code>/reset email@example.com</code> - single reset\n"
+                "<code>/bulkreset a@x.com,b@y.com</code> - bulk reset (max 20)\n"
+                "<code>/points</code> - apna balance dekho\n\n"
+                "⚠️ Commands se pehle saare channels join karna zaroori hai "
+                "(bot khud join karne bolega).\n"
+                "💰 Points system same hai - private jaise hi.",
+                parse_mode="HTML")
+        return ConversationHandler.END
+
     referred_by = None
     if context.args and context.args[0].isdigit() and context.args[0] != str(user_id):
         referred_by = context.args[0]
@@ -870,6 +885,17 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         )
                     except Exception:
                         pass
+
+            # group verify: menu nahi dikhana - command hint do
+            if query.message and query.message.chat.type != "private":
+                await safe_edit(
+                    query.message,
+                    "✅ <b>Channels Verified!</b>\n\n"
+                    "Ab group me ye commands use karo:\n"
+                    "<code>/reset email@example.com</code>\n"
+                    "<code>/bulkreset a@x.com,b@y.com</code>",
+                )
+                return ConversationHandler.END
 
             try:
                 await query.message.delete()
@@ -1546,6 +1572,160 @@ async def process_multi(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await show_modes(update, context, "<b>What would you like to do next?</b>")
     return CHOOSING_MODE
 
+
+# ========== GROUP COMMANDS (/reset, /bulkreset - GC + private both) ==========
+GROUP_JOIN_HINT = (
+    "🔒 <b>JOIN REQUIRED</b>\n\n"
+    "Pehle humare saare channels join karo, phir <b>\"I've Joined All\"</b> button dabao "
+    "- uske baad command chalega.\n"
+    "<i>(Points system same rahega - private jaise hi)</i>"
+)
+
+
+async def gc_reset_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/reset email@example.com - force-join checked, 1 point, refund on fail."""
+    user = update.effective_user
+    if not user or not update.message:
+        return
+
+    # 1) force-join check - sender must have joined ALL channels
+    if not await check_join(user.id, context.bot):
+        await update.message.reply_text(
+            GROUP_JOIN_HINT, reply_markup=get_join_keyboard(), parse_mode="HTML"
+        )
+        return
+
+    # 2) args + email validation
+    if not context.args:
+        await update.message.reply_text(
+            "ℹ️ <b>Usage:</b> <code>/reset email@example.com</code>", parse_mode="HTML"
+        )
+        return
+    email = context.args[0].strip()
+    if not is_valid_email(email):
+        await update.message.reply_text(
+            "❌ <b>Invalid Email!</b>\n<b>Usage:</b> <code>/reset email@example.com</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    # 3) same points system as private (daily grant + ban check + balance)
+    u_data = check_and_give_daily(user.id, user_obj=user)
+    if u_data.get("banned", False):
+        await update.message.reply_text(
+            "⛔ <b>Access Denied</b>\nYou have been banned from using this bot.",
+            parse_mode="HTML",
+        )
+        return
+    if u_data.get("points", 0) < 1:
+        await update.message.reply_text(
+            f"❌ <b>Out of Points!</b>\n\nYou have 0 points. You receive free daily points.\n\n<b>Buy more from:</b> {ADMIN_USERNAME}",
+            parse_mode="HTML",
+        )
+        return
+
+    update_user_stats(user.id, -1)
+    status_msg = await update.message.reply_text(
+        f"⏳ <b>Processing reset link for:</b> {email}...", parse_mode="HTML"
+    )
+
+    success = await run_reset_flow(email)
+
+    if success:
+        update_user_stats(user.id, 0, success=True)
+        await safe_edit(
+            status_msg,
+            f"✅ <b>Process Completed for {email}!</b>\n<i>(1 Point deducted)</i>",
+        )
+    else:
+        update_user_stats(user.id, 1, success=False)
+        await safe_edit(
+            status_msg,
+            f"❌ <b>Failed to send link for:</b> {email}\n<i>(Point refunded)</i>",
+        )
+
+
+async def gc_bulk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/bulkreset a@x.com,b@y.com - comma separated, max 20, same points/refund."""
+    user = update.effective_user
+    if not user or not update.message:
+        return
+
+    # 1) force-join check - sender must have joined ALL channels
+    if not await check_join(user.id, context.bot):
+        await update.message.reply_text(
+            GROUP_JOIN_HINT, reply_markup=get_join_keyboard(), parse_mode="HTML"
+        )
+        return
+
+    # 2) parse comma/space separated emails
+    raw = " ".join(context.args) if context.args else ""
+    valid_emails = [
+        e for e in raw.replace(",", " ").replace(";", " ").split()
+        if is_valid_email(e)
+    ]
+    if not valid_emails:
+        await update.message.reply_text(
+            "⚠️ <b>No valid emails found.</b>\n"
+            "<b>Usage:</b> <code>/bulkreset a@x.com,b@y.com,c@d.com</code>",
+            parse_mode="HTML",
+        )
+        return
+    if len(valid_emails) > 20:
+        await update.message.reply_text(
+            "⚠️ <b>Limit Exceeded! Max 20 emails allowed at once.</b>",
+            parse_mode="HTML",
+        )
+        return
+
+    # 3) same points system as private (daily grant + ban check + balance)
+    u_data = check_and_give_daily(user.id, user_obj=user)
+    if u_data.get("banned", False):
+        await update.message.reply_text(
+            "⛔ <b>Access Denied</b>\nYou have been banned from using this bot.",
+            parse_mode="HTML",
+        )
+        return
+    req_points = len(valid_emails)
+    current_points = u_data.get("points", 0)
+    if current_points < req_points:
+        await update.message.reply_text(
+            f"❌ <b>Insufficient Points!</b>\n\n<b>Required:</b> {req_points}\n<b>Available:</b> {current_points}\n\n<b>Buy from:</b> {ADMIN_USERNAME}",
+            parse_mode="HTML",
+        )
+        return
+
+    update_user_stats(user.id, -req_points)
+    status_msg = await update.message.reply_text(
+        f"⏳ <b>Processing {req_points} emails...</b>", parse_mode="HTML"
+    )
+
+    success_count, failed_count = 0, 0
+    for email in valid_emails:
+        if await run_reset_flow(email):
+            success_count += 1
+            update_user_stats(user.id, 0, success=True)
+        else:
+            failed_count += 1
+            update_user_stats(user.id, 0, success=False)
+        if (success_count + failed_count) % 4 == 0:
+            await safe_edit(
+                status_msg,
+                f"⏳ <b>Live Processing...</b>\n✅ Success: {success_count}\n❌ Failed: {failed_count}",
+            )
+
+    if failed_count > 0:
+        update_user_stats(user.id, failed_count)
+
+    final_data = check_and_give_daily(user.id, user_obj=user)
+    await safe_edit(
+        status_msg,
+        f"🏁 <b>Bulk Completed!</b>\n\n✅ <b>Successful:</b> {success_count}\n"
+        f"❌ <b>Failed (Refunded):</b> {failed_count}\n"
+        f"💳 <b>Remaining Points:</b> {final_data.get('points', 0)}",
+    )
+
+
 # ========== MAIN LOOP (100+ CONCURRENT USERS READY) ==========
 async def on_post_init(app: Application):
     """Top the IG proxy pool up to PROXY_TARGET in the background."""
@@ -1583,6 +1763,8 @@ def main():
     app.add_handler(CommandHandler("ban", admin_ban_command))
     app.add_handler(CommandHandler("broadcast", admin_broadcast_command))
     app.add_handler(CommandHandler("createcode", admin_create_code_command))
+    app.add_handler(CommandHandler("reset", gc_reset_cmd))
+    app.add_handler(CommandHandler("bulkreset", gc_bulk_cmd))
 
     conv_handler = ConversationHandler(
         entry_points=[
