@@ -38,8 +38,7 @@ ADMIN_USERNAME = "@anuowns"              # ✅ Tera Username
 CHANNELS = [
     {"username": "@ig_reset_sender", "link": "https://t.me/Ig_reset_sender"},
     {"username": "@ig_reset_backup", "link": "https://t.me/ig_reset_backup"},
-    {"username": "@crustlized", "link": "https://t.me/crustlized"},
-    {"username": "@anukehits", "link": "https://t.me/anukehits"}
+    {"username": "@crustlized", "link": "https://t.me/crustlized"}
 ]
 
 # States for ConversationHandler
@@ -298,19 +297,18 @@ async def check_join(user_id: int, bot, force_refresh: bool = False) -> bool:
     return False
 
 def get_join_keyboard():
-    keyboard = [
-        [
-            InlineKeyboardButton("📢 Channel 1", url=CHANNELS[0]["link"], style="danger"),
-            InlineKeyboardButton("📢 Channel 2", url=CHANNELS[1]["link"], style="danger")
-        ],
-        [
-            InlineKeyboardButton("📢 Channel 3", url=CHANNELS[2]["link"], style="danger"),
-            InlineKeyboardButton("📢 Channel 4", url=CHANNELS[3]["link"], style="danger")
-        ],
-        [
-            InlineKeyboardButton("✅ I've Joined All", callback_data="verify_join", style="success")
-        ]
-    ]
+    keyboard = []
+    row = []
+    for i, ch in enumerate(CHANNELS, 1):
+        row.append(InlineKeyboardButton(f"📢 Channel {i}", url=ch["link"], style="danger"))
+        if len(row) == 2:
+            keyboard.append(row)
+            row = []
+    if row:
+        keyboard.append(row)
+    keyboard.append(
+        [InlineKeyboardButton("✅ I've Joined All", callback_data="verify_join", style="success")]
+    )
     return InlineKeyboardMarkup(keyboard)
 
 def get_admin_keyboard():
